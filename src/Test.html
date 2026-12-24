@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html>
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<style>
+body{font-family:'Noto Sans JP',sans-serif;margin:24px;color:#1F2937;background:#F4F5F7}
+h2{margin:0 0 6px}
+.sub{color:#6B7280;font-size:13px;margin-bottom:16px}
+button{background:#1698AB;color:#fff;border:none;border-radius:6px;padding:8px 14px;font:inherit;font-weight:700;cursor:pointer;margin:0 6px 8px 0}
+button.gray{background:#6B7280}
+button:disabled{opacity:.4}
+pre{background:#fff;border:1px solid #E5E7EB;border-radius:8px;padding:14px;font-size:13px;line-height:1.6;white-space:pre-wrap;min-height:200px}
+</style>
+</head>
+<body>
+<h2>同時入力テスト</h2>
+<div class="sub">2030年3月の平日に、全員分の保存を同時に送ります。実際のデータは使いません。</div>
+<div>
+<button data-n="1">A: 全員 × 1日</button>
+<button data-n="5">B: 全員 × 5日</button>
+<button data-n="10">C: 全員 × 10日</button>
+<button data-q="10">D: 全員 × 10日（まとめて送信）</button>
+<button class="gray" id="chk">列の確認</button>
+<button class="gray" id="cln">テストデータ削除</button>
+</div>
+<pre id="out">準備中…</pre>
+<script>
+var ORDER = ['○', '×', '欠', '遅', '追'];
+var names = [], run = 0, busy = false;
+function log(t) { document.getElementById('out').textContent += t + '\n'; }
+function weekdays(n) {
+  var out = [], d = 1;
+  while (out.length < n) { var w = new Date(2030, 2, d).getDay(); if (w !== 0 && w !== 6) out.push(d); d++; }
+  return out;
+}
+function setBusy(b) { busy = b; var bs = document.querySelectorAll('button'); for (var i = 0; i < bs.length; i++) bs[i].disabled = b; }
+function test(nDays) {
+  if (busy) return;
+  setBusy(true); run++;
+  var days = weekdays(nDays), jobs = [];
+  names.forEach(function(nm, i) { days.forEach(function(d, j) { jobs.push({ name: nm, day: d, st: ORDER[(i + j + run) % 5] }); }); });
+  log('');
+  log('===== テスト ' + run + '：' + names.length + '人 × ' + nDays + '日 = ' + jobs.length + '件を同時に送信 =====');
+  var t0 = Date.now(), done = 0, ok = 0, errs = {}, lat = [];
+  jobs.forEach(function(j) {
+    var s = Date.now();
+    google.script.run.withSuccessHandler(function() { ok++; lat.push(Date.now() - s); fin(); })
+      .withFailureHandler(function(e) { var m = (e && e.message) ? e.message : String(e); errs[m] = (errs[m] || 0) + 1; lat.push(Date.now() - s); fin(); })
+      .wa_save(j.name, 2030, 2, j.day, j.st);
+  });
+  function fin() {
+    done++;
+    if (done < jobs.length) return;
+    var total = Date.now() - t0;
+    lat.sort(function(a, b) { return a - b; });
+    log('成功 ' + ok + ' 件、失敗 ' + (jobs.length - ok) + ' 件');
+    Object.keys(errs).forEach(function(k) { log('  失敗理由：' + k + ' … ' + errs[k] + '件'); });
+    log('全体の時間 ' + (total / 1000).toFixed(1) + '秒、1件の応答 最短 ' + (lat[0] / 1000).toFixed(1) + '秒、中央 ' + (lat[Math.floor(lat.length / 2)] / 1000).toFixed(1) + '秒、最長 ' + (lat[lat.length - 1] / 1000).toFixed(1) + '秒');
+    log('保存された内容を確認中…');
+    google.script.run.withSuccessHandler(function(d) {
+      var miss = 0, wrong = 0, sample = [];
+      jobs.forEach(function(j) {
+        var p = d.people.filter(function(x) { return x.name === j.name; })[0];
+        var got = p ? (p.st[j.day] || '') : '';
+        if (!got) { miss++; if (sample.length < 5) sample.push(j.name + ' 3/' + j.day + ' 期待 ' + j.st + ' 実際 なし'); }
+        else if (got !== j.st) { wrong++; if (sample.length < 5) sample.push(j.name + ' 3/' + j.day + ' 期待 ' + j.st + ' 実際 ' + got); }
+      });
+      log('確認結果：正しい ' + (jobs.length - miss - wrong) + ' 件、抜け ' + miss + ' 件、違う値 ' + wrong + ' 件');
+      sample.forEach(function(s) { log('  例：' + s); });
+      google.script.run.withSuccessHandler(function(c) {
+        log('2030年の日付列：' + c.columns + ' 列、日付の種類 ' + c.distinctDates + '（同じ日付の列が重複していないか）');
+        setBusy(false);
+      }).withFailureHandler(function(e) { log('列の確認に失敗：' + e.message); setBusy(false); }).wa_testColumns();
+    }).withFailureHandler(function(e) { log('確認に失敗：' + e.message); setBusy(false); }).wa_getMonth(2030, 2);
+  }
+}
+document.querySelectorAll('button[data-n]').forEach(function(b) { b.onclick = function() { test(Number(b.getAttribute('data-n'))); }; });
+function testQueue(nDays) {
+  if (busy) return;
+  setBusy(true); run++;
+  var days = weekdays(nDays), jobs = [];
+  log('');
+  log('===== テスト ' + run + '：' + names.length + '人がそれぞれ ' + nDays + '日分を素早く押した場合（1件目を送って、残りはまとめて送信）=====');
+  var t0 = Date.now(), calls = 0, done = 0, ok = 0, errs = {}, lat = [];
+  names.forEach(function(nm, i) {
+    var items = days.map(function(d, j) { var st = ORDER[(i + j + run) % 5]; jobs.push({ name: nm, day: d, st: st }); return { y: 2030, m: 2, d: d, st: st }; });
+    var parts = [items.slice(0, 1), items.slice(1)];
+    calls += 2;
+    function send(k) {
+      var s = Date.now();
+      google.script.run.withSuccessHandler(function(r) { r.forEach(function(x) { if (x.ok) ok++; else errs[x.err] = (errs[x.err] || 0) + 1; }); lat.push(Date.now() - s); next(); })
+        .withFailureHandler(function(e) { var m = (e && e.message) ? e.message : String(e); errs[m] = (errs[m] || 0) + parts[k].length; lat.push(Date.now() - s); next(); })
+        .wa_saveBatch(nm, parts[k]);
+      function next() { done++; if (k === 0) send(1); if (done === calls) fin(); }
+    }
+    send(0);
+  });
+  function fin() {
+    var total = Date.now() - t0;
+    lat.sort(function(a, b) { return a - b; });
+    log('送信 ' + calls + ' 回、保存 成功 ' + ok + ' 件、失敗 ' + (jobs.length - ok) + ' 件');
+    Object.keys(errs).forEach(function(k) { log('  失敗理由：' + k + ' … ' + errs[k] + '件'); });
+    log('全体の時間 ' + (total / 1000).toFixed(1) + '秒、1回の応答 最短 ' + (lat[0] / 1000).toFixed(1) + '秒、中央 ' + (lat[Math.floor(lat.length / 2)] / 1000).toFixed(1) + '秒、最長 ' + (lat[lat.length - 1] / 1000).toFixed(1) + '秒');
+    verify(jobs);
+  }
+}
+function verify(jobs) {
+  log('保存された内容を確認中…');
+  google.script.run.withSuccessHandler(function(d) {
+    var miss = 0, wrong = 0, sample = [];
+    jobs.forEach(function(j) {
+      var p = d.people.filter(function(x) { return x.name === j.name; })[0];
+      var got = p ? (p.st[j.day] || '') : '';
+      if (!got) { miss++; if (sample.length < 5) sample.push(j.name + ' 3/' + j.day + ' 期待 ' + j.st + ' 実際 なし'); }
+      else if (got !== j.st) { wrong++; if (sample.length < 5) sample.push(j.name + ' 3/' + j.day + ' 期待 ' + j.st + ' 実際 ' + got); }
+    });
+    log('確認結果：正しい ' + (jobs.length - miss - wrong) + ' 件、抜け ' + miss + ' 件、違う値 ' + wrong + ' 件');
+    sample.forEach(function(s) { log('  例：' + s); });
+    google.script.run.withSuccessHandler(function(c) {
+      log('2030年の日付列：' + c.columns + ' 列、日付の種類 ' + c.distinctDates + '（同じ日付の列が重複していないか）');
+      setBusy(false);
+    }).withFailureHandler(function(e) { log('列の確認に失敗：' + e.message); setBusy(false); }).wa_testColumns();
+  }).withFailureHandler(function(e) { log('確認に失敗：' + e.message); setBusy(false); }).wa_getMonth(2030, 2);
+}
+document.querySelectorAll('button[data-q]').forEach(function(b) { b.onclick = function() { testQueue(Number(b.getAttribute('data-q'))); }; });
+document.getElementById('chk').onclick = function() {
+  google.script.run.withSuccessHandler(function(c) { log('2030年の日付列：' + c.columns + ' 列、日付の種類 ' + c.distinctDates); }).withFailureHandler(function(e) { log(e.message); }).wa_testColumns();
+};
+document.getElementById('cln').onclick = function() {
+  setBusy(true);
+  google.script.run.withSuccessHandler(function(n) { log(''); log('テストデータ削除：2030年の列を ' + n + ' 列削除しました'); setBusy(false); }).withFailureHandler(function(e) { log(e.message); setBusy(false); }).wa_testCleanup();
+};
+google.script.run.withSuccessHandler(function(d) {
+  names = d.names.map(function(p) { return p.name; });
+  document.getElementById('out').textContent = '対象：' + names.length + '人（' + names.join('、') + '）\n';
+}).withFailureHandler(function(e) { document.getElementById('out').textContent = e.message; }).wa_getInit();
+</script>
+</body>
+</html>
